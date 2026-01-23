@@ -785,6 +785,25 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			backend.etherManClients[i] = newEtherMan(cfg, chainConfig.ChainName, url)
 		}
 
+		ethermanClients := make([]syncer.IEtherman, len(backend.etherManClients))
+		for i, c := range backend.etherManClients {
+			ethermanClients[i] = c.EthClient
+		}
+
+		addressSyncer := syncer.NewL1Syncer(
+			ctx,
+			ethermanClients,
+			nil,
+			nil,
+			cfg.L1BlockRange,
+			cfg.L1QueryDelay,
+			cfg.L1HighestBlockType,
+		)
+
+		if err := l1ContractAddressProcess(ctx, cfg.Zk, addressSyncer); err != nil {
+			panic(err.Error())
+		}
+
 		isSequencer := sequencer.IsSequencer()
 
 		// if the L1 block sync is set we're in recovery so can't run as a sequencer
@@ -821,11 +840,6 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			l1Contracts = seqAndVerifL1Contracts
 		}
 
-		ethermanClients := make([]syncer.IEtherman, len(backend.etherManClients))
-		for i, c := range backend.etherManClients {
-			ethermanClients[i] = c.EthClient
-		}
-
 		seqVerSyncer := syncer.NewL1Syncer(
 			ctx,
 			ethermanClients,
@@ -848,17 +862,6 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 
 		log.Info("Rollup ID", "rollupId", cfg.L1RollupId)
 
-		// check contract addresses in config against L1
-		if cfg.Zk.L1ContractAddressCheck {
-			success, err := l1ContractAddressCheck(ctx, cfg.Zk, backend.l1Syncer)
-			if !success || err != nil {
-				//log.Warn("Contract address check failed", "success", success, "err", err)
-				panic("Contract address check failed")
-			}
-			log.Info("Contract address check passed")
-		} else {
-			log.Info("Contract address check skipped")
-		}
 
 		l1InfoTreeSyncer := syncer.NewL1Syncer(
 			ctx,
@@ -1554,37 +1557,57 @@ func checkPortIsFree(addr string) (free bool) {
 	return false
 }
 
-func l1ContractAddressCheck(ctx context.Context, cfg *ethconfig.Zk, l1BlockSyncer *syncer.L1Syncer) (bool, error) {
-	l1AddrRollup, err := l1BlockSyncer.CallRollupManager(ctx, &cfg.AddressZkevm)
-	if err != nil {
-		log.Warn("L1 contract address check failed (RollupManager)", "err", err)
-		return false, err
-	}
-	if l1AddrRollup != cfg.AddressRollup {
-		log.Warn("L1 contract address check failed (AddressRollup)", "expected", cfg.AddressRollup, "actual", l1AddrRollup)
-		return false, nil
+func l1ContractAddressProcess(ctx context.Context, cfg *ethconfig.Zk, l1BlockSyncer *syncer.L1Syncer) error {
+	if cfg.L1ContractAddressCheck {
+		log.Warn("🚨 zkevm.l1-contract-address-check is deprecated and will be removed in upcoming releases")
 	}
 
+	if cfg.L1ContractAddressRetrieve {
+		warnDeprecatedL1AddressFlags(cfg)
+		if err := l1ContractAddressFromZkEvm(ctx, cfg, l1BlockSyncer); err != nil {
+			return fmt.Errorf("failed to retrieve contract addresses from L1: %w", err)
+		}
+		log.Info("Contract addresses retrieved from L1")
+		return nil
+	}
+
+	log.Info("Contract address retrieval skipped; using configured addresses")
+	return nil
+}
+
+func warnDeprecatedL1AddressFlags(cfg *ethconfig.Zk) {
+	if cfg.AddressRollup != (libcommon.Address{}) {
+		log.Warn("🚨 zkevm.address-rollup configuration parameter is deprecated and it will be removed in upcoming releases")
+	}
+	if cfg.AddressGerManager != (libcommon.Address{}) {
+		log.Warn("🚨 zkevm.address-ger-manager configuration parameter is deprecated and it will be removed in upcoming releases")
+	}
+	if cfg.AddressSequencer != (libcommon.Address{}) {
+		log.Warn("🚨 zkevm.address-sequencer configuration parameter is deprecated and it will be removed in upcoming releases")
+	}
 	if cfg.AddressAdmin != (libcommon.Address{}) {
 		log.Warn("🚨 zkevm.address-admin configuration parameter is deprecated and it will be removed in upcoming releases")
 	}
+}
+
+func l1ContractAddressFromZkEvm(ctx context.Context, cfg *ethconfig.Zk, l1BlockSyncer *syncer.L1Syncer) error {
+	l1AddrRollup, err := l1BlockSyncer.CallRollupManager(ctx, &cfg.AddressZkevm)
+	if err != nil {
+		return err
+	}
+	cfg.AddressRollup = l1AddrRollup
 
 	l1AddrGerManager, err := l1BlockSyncer.CallGlobalExitRootManager(ctx, &cfg.AddressZkevm)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if l1AddrGerManager != cfg.AddressGerManager {
-		log.Warn("L1 contract address check failed (AddressGerManager)", "expected", cfg.AddressGerManager, "actual", l1AddrGerManager)
-		return false, nil
-	}
+	cfg.AddressGerManager = l1AddrGerManager
 
 	l1AddrSequencer, err := l1BlockSyncer.CallTrustedSequencer(ctx, &cfg.AddressZkevm)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if l1AddrSequencer != cfg.AddressSequencer {
-		log.Warn("L1 contract address check failed (AddressSequencer)", "expected", cfg.AddressSequencer, "actual", l1AddrSequencer)
-		return false, nil
-	}
-	return true, nil
+	cfg.AddressSequencer = l1AddrSequencer
+
+	return nil
 }

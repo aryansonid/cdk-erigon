@@ -463,7 +463,12 @@ var (
 	}
 	L1ContractAddressCheckFlag = cli.BoolFlag{
 		Name:  "zkevm.l1-contract-address-check",
-		Usage: "Check the contract address on the L1",
+		Usage: "Deprecated: no-op (kept for compatibility)",
+		Value: false,
+	}
+	L1ContractAddressRetrieveFlag = cli.BoolFlag{
+		Name:  "zkevm.l1-contract-address-retrieve",
+		Usage: "Retrieve the contracts addresses from the L1",
 		Value: true,
 	}
 	RebuildTreeAfterFlag = cli.Uint64Flag{
